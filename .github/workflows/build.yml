@@ -39,7 +39,7 @@ jobs:
       - name: Clone siyuan-note/siyuan and apply patches
         shell: bash
         run: |
-          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
           git -C src log -1 --format='Upstream commit: %H %s'
           git -C src apply --verbose \
             ../patches/0001-unlock-paid-features-kernel.patch \
@@ -144,7 +144,7 @@ jobs:
 
       - name: Clone siyuan-note/siyuan and apply patches
         run: |
-          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
           git -C src log -1 --format='Upstream commit: %H %s'
           git -C src apply --verbose \
             ../patches/0001-unlock-paid-features-kernel.patch \
