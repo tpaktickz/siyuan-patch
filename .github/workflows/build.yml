@@ -1,0 +1,288 @@
+name: Build patched SiYuan (Windows + Android)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每天 UTC 18:00，即北京时间次日 02:00，跟随上游 dev 最新提交
+    - cron: "0 18 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+      - "android/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patched-siyuan-build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/siyuan-note/siyuan.git
+  UPSTREAM_REF: dev
+  ANDROID_REPO: siyuan-note/siyuan-android
+
+jobs:
+  windows:
+    name: Windows build (patched)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GOPATH: ${{ github.workspace }}/go
+      GOMODCACHE: ${{ github.workspace }}/go/pkg/mod
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v7
+
+      - name: Clone siyuan-note/siyuan and apply patches
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          git -C src log -1 --format='Upstream commit: %H %s'
+          git -C src apply --verbose \
+            ../patches/0001-unlock-paid-features-kernel.patch \
+            ../patches/0002-unlock-paid-features-frontend.patch
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: p7zip mingw-w64-ucrt-x86_64-lua
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: src/kernel/go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Read version and package manager
+        id: meta
+        shell: bash
+        run: |
+          echo "version=$(node -p "require('./src/app/package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "package_manager=$(node -p "require('./src/app/package.json').packageManager")" >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        run: npm install --global --allow-scripts=pnpm ${{ steps.meta.outputs.package_manager }}
+
+      - name: Install Node dependencies
+        working-directory: src/app
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Install Electron binary
+        working-directory: src/app
+        run: node node_modules/electron/install.js
+
+      - name: Build UI
+        working-directory: src/app
+        run: pnpm run build
+
+      - name: Clean stale build outputs
+        shell: bash
+        run: |
+          rm -rf src/app/build
+          rm -rf src/app/kernel*
+
+      - name: Install goversioninfo
+        run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+
+      - name: Generate Windows version resource
+        working-directory: src/kernel
+        run: |
+          $gopath = go env GOPATH
+          $exe = Join-Path $gopath "bin\goversioninfo.exe"
+          & $exe -platform-specific=true -icon="resource\icon.ico" -manifest="resource\goversioninfo.exe.manifest"
+
+      - name: Build kernel
+        working-directory: src/kernel
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+          GO111MODULE: "on"
+        run: go build -tags "fts5 sqlcipher" -o ../app/kernel/SiYuan-Kernel.exe -ldflags "-s -w -X github.com/siyuan-note/siyuan/kernel/util.Mode=prod"
+
+      - name: Build Windows installer
+        working-directory: src/app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: pnpm run dist
+
+      - name: Write checksum
+        shell: bash
+        run: |
+          cd src/app/build
+          sha256sum siyuan-*-win.exe > SHA256SUMS-windows.txt
+          cat SHA256SUMS-windows.txt
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: siyuan-windows-${{ steps.meta.outputs.version }}
+          path: |
+            src/app/build/siyuan-*-win.exe
+            src/app/build/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  android:
+    name: Android release build (debug-signed, patched)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GOPATH: ${{ github.workspace }}/go
+      GOMODCACHE: ${{ github.workspace }}/go/pkg/mod
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v7
+
+      - name: Clone siyuan-note/siyuan and apply patches
+        run: |
+          git clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          git -C src log -1 --format='Upstream commit: %H %s'
+          git -C src apply --verbose \
+            ../patches/0001-unlock-paid-features-kernel.patch \
+            ../patches/0002-unlock-paid-features-frontend.patch
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: src/kernel/go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Read version and package manager
+        id: meta
+        run: |
+          echo "version=$(node -p "require('./src/app/package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "package_manager=$(node -p "require('./src/app/package.json').packageManager")" >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        run: npm install --global --allow-scripts=pnpm ${{ steps.meta.outputs.package_manager }}
+
+      - name: Install Node dependencies
+        working-directory: src/app
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build UI
+        working-directory: src/app
+        run: pnpm run build
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android NDK
+        # 与上游 cd.yml 保持相同的 NDK r28b
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $ANDROID_HOME/cmdline-tools/"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "ndk;28.2.13676358" > /dev/null
+          NDK_DIR="$ANDROID_HOME/ndk/28.2.13676358"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@2553ed8ce294
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/gomobile" init
+
+      - name: Build Android kernel
+        working-directory: src/kernel
+        env:
+          CGO_ENABLED: "1"
+          JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
+        run: gomobile bind -tags "fts5 sqlcipher" -ldflags "-s -w" -v -o kernel.aar -target android/arm64 -androidapi 26 ./mobile/
+
+      - name: Checkout siyuan-android
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.ANDROID_REPO }}
+          ref: main
+          path: siyuan-android
+
+      - name: Patch siyuan-android repositories
+        working-directory: siyuan-android
+        run: sed -i '/maven.aliyun.com/d' build.gradle
+
+      - name: Align Android versionName with SiYuan version
+        working-directory: siyuan-android
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          sed -i -E 's/(siyuanVersionName[[:space:]]*=[[:space:]]*)"[^"]*"/\1"'"$VERSION"'"/' build.gradle
+          grep -n "siyuanVersionName" build.gradle
+
+      - name: Prepare siyuan-android build inputs
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/siyuan-android/app/libs"
+          cp "$GITHUB_WORKSPACE/src/kernel/kernel.aar" "$GITHUB_WORKSPACE/siyuan-android/app/libs/kernel.aar"
+          cd "$GITHUB_WORKSPACE/src/app"
+          node scripts/trimChangelogs.js
+          python3 ../scripts/prepare-ocr.py
+          zip -r app.zip appearance guide stage $([ -d changelogs ] && echo changelogs) -x 'stage/ocr/runtime/*'
+          zip -j app.zip ../LICENSE ../THIRD_PARTY_NOTICES.md
+          mkdir -p "$GITHUB_WORKSPACE/siyuan-android/app/src/main/assets"
+          cp app.zip "$GITHUB_WORKSPACE/siyuan-android/app/src/main/assets/app.zip"
+
+      - name: Configure debug signing for release build
+        # 使用仓库内置的 debug 证书签名 release 变体（非 debuggable、非 debug 包名）
+        run: |
+          cp "$GITHUB_WORKSPACE/android/debug.p12" "$GITHUB_WORKSPACE/siyuan-android/app/debug.p12"
+          cat > "$GITHUB_WORKSPACE/siyuan-android/signings.gradle" <<'EOF'
+          android {
+            signingConfigs {
+              siyuanConfig {
+                storeFile file("debug.p12")
+                storePassword "android"
+                keyAlias "androiddebugkey"
+                keyPassword "android"
+              }
+            }
+          }
+          EOF
+
+      - name: Build Android release APK
+        working-directory: siyuan-android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x ./gradlew
+          RETRY="$GITHUB_WORKSPACE/src/scripts/cd-retry.py"
+          if [ -f scripts/verify-build.gradle ]; then
+            python3 "$RETRY" android ./gradlew --init-script scripts/verify-build.gradle :app:verifyBuildConfiguration
+          fi
+          python3 "$RETRY" android ./gradlew assembleOfficialRelease
+          APK_DIR="$GITHUB_WORKSPACE/siyuan-android/app/build/outputs/apk/official/release"
+          ls -la "$APK_DIR"
+          mv "$APK_DIR"/siyuan-*-official-release.apk "$APK_DIR/siyuan-${{ steps.meta.outputs.version }}-official-release.apk"
+          cd "$APK_DIR"
+          sha256sum siyuan-*-official-release.apk > SHA256SUMS-android.txt
+          cat SHA256SUMS-android.txt
+
+      - name: Upload Android release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: siyuan-android-${{ steps.meta.outputs.version }}
+          path: |
+            siyuan-android/app/build/outputs/apk/official/release/siyuan-*-official-release.apk
+            siyuan-android/app/build/outputs/apk/official/release/SHA256SUMS-android.txt
+          if-no-files-found: error

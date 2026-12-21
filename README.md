@@ -1,0 +1,47 @@
+# siyuan-patch
+
+只保存补丁和 GitHub Actions 工作流的薄仓库：每次构建时从官方 `siyuan-note/siyuan` 的 `dev` 分支克隆源码、打补丁，然后编译 Windows 安装包和 Android APK。
+
+## 补丁内容
+
+- `patches/0001-unlock-paid-features-kernel.patch`：`kernel/model/conf.go` 的 `IsPaidUser()` 恒返回 `true`。
+- `patches/0002-unlock-paid-features-frontend.patch`：`app/src/util/needSubscribe.ts` 的 `needSubscribe()` 恒返回 `false`、`isPaidUser()` 恒返回 `true`。
+- `android/debug.p12`：自签的 debug 证书（alias `androiddebugkey`，store/key 密码都是 `android`），仅用于给 **release** 变体 APK 签名。
+
+作用范围是客户端本地校验：第三方对象存储同步（S3/WebDAV/本地目录）、局域网同步、按需下载、第三方 Provider 的云快照管理。官方云端同步、图床、收集箱、云端提醒等仍由思源服务端校验会员身份，补丁不会绕过服务端。
+
+## 工作流
+
+`.github/workflows/build.yml` 在以下情况运行：
+
+- 手动触发 `workflow_dispatch`
+- 每天 UTC 18:00（北京时间 02:00）定时构建上游 `dev` 最新源码
+- 推送修改 `patches/`、`android/` 或工作流本身到 `main`
+
+构建完成后在 Actions 运行页面的 Artifacts 下载：
+
+- `siyuan-windows-<version>`：`siyuan-<version>-win.exe` 及校验和
+- `siyuan-android-<version>`：`siyuan-<version>-official-release.apk` 及校验和
+
+## Android 签名说明
+
+APK 由 `assembleOfficialRelease` 构建，是 **release 构建类型**：
+
+- 不是 `debug` 变体，包名仍是 `org.b3log.siyuan`（不是 `.debug`），没有 `android:debuggable`，开启了 R8 压缩混淆和资源压缩；
+- 只是签名证书使用了 debug 证书，方便免去配置 keystore secrets。因为仓库里的证书固定，后续版本可以直接覆盖安装。
+
+如果需要上架应用商店或对外分发，请换成自己的正式 keystore 并妥善保管。
+
+## 上游改动导致补丁冲突时
+
+工作流会在 `git apply` 阶段直接失败，不会带着错误补丁继续构建。更新补丁的方法：
+
+```bash
+git clone --depth 1 --branch dev https://github.com/siyuan-note/siyuan.git src
+cd src
+git apply --verbose ../patches/0001-unlock-paid-features-kernel.patch
+git apply --verbose ../patches/0002-unlock-paid-features-frontend.patch
+# 如冲突则手动修改 kernel/model/conf.go 与 app/src/util/needSubscribe.ts
+git diff -- kernel/model/conf.go > ../patches/0001-unlock-paid-features-kernel.patch
+git diff -- app/src/util/needSubscribe.ts > ../patches/0002-unlock-paid-features-frontend.patch
+```
