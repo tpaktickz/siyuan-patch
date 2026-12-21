@@ -253,6 +253,7 @@ jobs:
             signingConfigs {
               siyuanConfig {
                 storeFile file("debug.p12")
+                storeType "PKCS12"
                 storePassword "android"
                 keyAlias "androiddebugkey"
                 keyPassword "android"
@@ -260,23 +261,59 @@ jobs:
             }
           }
           EOF
+          cat "$GITHUB_WORKSPACE/siyuan-android/signings.gradle"
 
       - name: Build Android release APK
         working-directory: siyuan-android
         run: |
+          set -uo pipefail
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x ./gradlew
           RETRY="$GITHUB_WORKSPACE/src/scripts/cd-retry.py"
+          LOG="$GITHUB_WORKSPACE/gradle-build.log"
+          {
+            echo "=== toolchain ==="
+            java -version 2>&1 || true
+            echo "ANDROID_HOME=$ANDROID_HOME ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-}"
+            echo "=== versions ==="
+            grep -n "siyuanVersion" build.gradle
+            echo "=== signing config ==="
+            cat signings.gradle
+            ls -la app/debug.p12 app/libs/kernel.aar app/src/main/assets/app.zip
+            echo "=== gradle start ==="
+          } > "$LOG" 2>&1
+          status=0
           if [ -f scripts/verify-build.gradle ]; then
-            python3 "$RETRY" android ./gradlew --init-script scripts/verify-build.gradle :app:verifyBuildConfiguration
+            python3 "$RETRY" android ./gradlew --stacktrace --init-script scripts/verify-build.gradle :app:verifyBuildConfiguration >> "$LOG" 2>&1 || status=$?
           fi
-          python3 "$RETRY" android ./gradlew assembleOfficialRelease
+          if [ "$status" -eq 0 ]; then
+            python3 "$RETRY" android ./gradlew assembleOfficialRelease --stacktrace >> "$LOG" 2>&1 || status=$?
+          fi
+          if [ "$status" -ne 0 ]; then
+            python3 - "$LOG" <<'PY'
+          import sys, urllib.parse
+          log_path = sys.argv[1]
+          text = open(log_path, encoding="utf-8", errors="replace").read()
+          snippet = text[-5000:]
+          print("::error title=Gradle build failed::" + urllib.parse.quote(snippet, safe=""))
+          print(snippet)
+          PY
+            exit "$status"
+          fi
           APK_DIR="$GITHUB_WORKSPACE/siyuan-android/app/build/outputs/apk/official/release"
           ls -la "$APK_DIR"
           mv "$APK_DIR"/siyuan-*-official-release.apk "$APK_DIR/siyuan-${{ steps.meta.outputs.version }}-official-release.apk"
           cd "$APK_DIR"
           sha256sum siyuan-*-official-release.apk > SHA256SUMS-android.txt
           cat SHA256SUMS-android.txt
+
+      - name: Upload Gradle build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-build-log
+          path: gradle-build.log
+          if-no-files-found: ignore
 
       - name: Upload Android release APK
         uses: actions/upload-artifact@v7
