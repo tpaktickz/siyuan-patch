@@ -185,19 +185,35 @@ jobs:
           java-version: "21"
 
       - name: Set up Android NDK
-        # 与上游 cd.yml 保持相同的 NDK r28b
+        # 优先使用 runner 已装的 NDK，缺少时再安装与上游 cd.yml 相同的 NDK r28b（带重试）
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          NDK_VERSION=28.2.13676358
+          NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK_DIR" ]; then
+            PREINSTALLED=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$PREINSTALLED" ]; then
+              NDK_DIR="$PREINSTALLED"
+              echo "Using preinstalled NDK: $NDK_DIR"
+            else
+              SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+              if [ ! -x "$SDKMANAGER" ]; then
+                SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+              fi
+              if [ -z "$SDKMANAGER" ]; then
+                echo "ERROR: sdkmanager not found under $ANDROID_HOME/cmdline-tools/"
+                exit 1
+              fi
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+              for attempt in 1 2 3; do
+                echo "Installing NDK $NDK_VERSION (attempt $attempt)..."
+                if "$SDKMANAGER" "ndk;$NDK_VERSION"; then break; fi
+                sleep 10
+              done
+              test -d "$NDK_DIR"
+            fi
+          else
+            echo "Using NDK $NDK_DIR"
           fi
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found under $ANDROID_HOME/cmdline-tools/"
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;28.2.13676358" > /dev/null
-          NDK_DIR="$ANDROID_HOME/ndk/28.2.13676358"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
 
