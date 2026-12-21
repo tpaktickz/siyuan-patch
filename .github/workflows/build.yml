@@ -13,7 +13,7 @@ on:
       - ".github/workflows/**"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: patched-siyuan-build
@@ -314,6 +314,18 @@ jobs:
           name: gradle-build-log
           path: gradle-build.log
           if-no-files-found: ignore
+
+      - name: Publish Gradle log to diagnostics branch on failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ ! -f gradle-build.log ]; then echo "no gradle-build.log"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B diagnostics
+          git add -f gradle-build.log
+          git commit -m "Android Gradle failure log for run ${GITHUB_RUN_ID}" || exit 0
+          git push -f origin diagnostics
 
       - name: Upload Android release APK
         uses: actions/upload-artifact@v7
