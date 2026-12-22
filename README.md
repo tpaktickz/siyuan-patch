@@ -12,13 +12,26 @@
 
 ## 工作流
 
-`.github/workflows/build.yml` 在以下情况运行：
+两个平台各自是独立工作流，可以单独手动触发、单独重跑：
+
+| 文件 | 平台 | push 触发路径 |
+|---|---|---|
+| `.github/workflows/build-windows.yml` | Windows 安装包 | `patches/**`、`.github/actions/**`、自身 |
+| `.github/workflows/build-android.yml` | Android APK | `patches/**`、`android/**`、`.github/actions/**`、自身 |
+
+两者的共同触发条件：
 
 - 手动触发 `workflow_dispatch`
 - 每天 UTC 18:00（北京时间 02:00）定时构建上游 `dev` 最新源码
-- 推送修改 `patches/`、`android/` 或工作流本身到 `main`
 
-构建完成后在 Actions 运行页面的 Artifacts 下载：
+共享的准备步骤在 `.github/actions/prepare/action.yml`：克隆上游 `dev`、打补丁、安装 Go/Node、恢复 Go 缓存、读取版本号并执行 `pnpm install`。每个平台有独立的并发组，新的 push 会取消该平台尚未完成的旧 push 构建，互不影响。
+
+每个平台把互不依赖的编译任务放在同一步内并行执行：
+
+- Windows：界面构建（含 Electron 二进制安装）与 Windows 内核编译并行
+- Android：`gomobile` 编译 `kernel.aar`（含 gomobile 安装/初始化）与前端构建、OCR 准备、`app.zip` 打包并行
+
+构建完成后在对应工作流运行页面的 Artifacts 下载：
 
 - `siyuan-windows-<version>`：`siyuan-<version>-win.exe` 及校验和
 - `siyuan-android-<version>`：`siyuan-<version>-official-release.apk` 及校验和

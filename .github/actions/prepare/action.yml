@@ -1,0 +1,98 @@
+name: Prepare patched SiYuan source
+description: >-
+  Clone the upstream SiYuan dev branch, apply the unlock patches, set up Go and
+  Node, restore the Go build/module cache, read version metadata and install
+  Node dependencies. Shared by the Windows and Android build workflows.
+
+inputs:
+  upstream-repo:
+    description: Git URL of the upstream SiYuan repository
+    required: true
+  upstream-ref:
+    description: Branch or tag of the upstream repository to build
+    required: true
+
+outputs:
+  upstream_commit:
+    description: Short SHA of the upstream commit that was built
+    value: ${{ steps.clone.outputs.upstream_commit }}
+  version:
+    description: app/package.json version
+    value: ${{ steps.meta.outputs.version }}
+  package_manager:
+    description: packageManager field from app/package.json
+    value: ${{ steps.meta.outputs.package_manager }}
+  go_cache_hit:
+    description: Whether the Go cache was restored exactly
+    value: ${{ steps.restore-go-cache.outputs.cache-hit }}
+  go_cache_key:
+    description: Cache key for the Go modules/build cache
+    value: ${{ steps.go-cache.outputs.key }}
+  go_cache_modules:
+    description: GOMODCACHE path
+    value: ${{ steps.go-cache.outputs.modules }}
+  go_cache_build:
+    description: GOCACHE path
+    value: ${{ steps.go-cache.outputs.build }}
+
+runs:
+  using: composite
+  steps:
+    - name: Clone siyuan-note/siyuan and apply patches
+      id: clone
+      shell: bash
+      env:
+        UPSTREAM_REPO: ${{ inputs.upstream-repo }}
+        UPSTREAM_REF: ${{ inputs.upstream-ref }}
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+        echo "upstream_commit=$(git -C src rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+        git -C src log -1 --format='Upstream commit: %H %s'
+        git -C src apply --verbose \
+          "$GITHUB_WORKSPACE/patches/0001-unlock-paid-features-kernel.patch" \
+          "$GITHUB_WORKSPACE/patches/0002-unlock-paid-features-frontend.patch"
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.workspace }}/src/kernel/go.mod
+        cache: false
+
+    - name: Prepare Go cache
+      id: go-cache
+      shell: bash
+      run: node "$GITHUB_WORKSPACE/src/scripts/go-cache.mjs"
+
+    - name: Restore Go cache
+      id: restore-go-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.go-cache.outputs.modules }}
+          ${{ steps.go-cache.outputs.build }}
+        key: ${{ steps.go-cache.outputs.key }}
+
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Read version and package manager
+      id: meta
+      shell: bash
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        version=$(node -p "require('./src/app/package.json').version")
+        package_manager=$(node -p "require('./src/app/package.json').packageManager")
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "package_manager=$package_manager" >> "$GITHUB_OUTPUT"
+
+    - name: Install pnpm
+      shell: bash
+      run: npm install --global --allow-scripts=pnpm ${{ steps.meta.outputs.package_manager }}
+
+    - name: Install Node dependencies
+      shell: bash
+      working-directory: ${{ github.workspace }}/src/app
+      run: pnpm install --no-frozen-lockfile
