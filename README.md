@@ -6,6 +6,7 @@
 
 - `patches/0001-unlock-paid-features-kernel.patch`：`kernel/model/conf.go` 的 `IsPaidUser()` 恒返回 `true`。
 - `patches/0002-unlock-paid-features-frontend.patch`：`app/src/util/needSubscribe.ts` 的 `needSubscribe()` 恒返回 `false`、`isPaidUser()` 恒返回 `true`。
+- `patches/0003-unlock-third-party-sync-without-login.patch`：去掉第三方同步（WebDAV/S3/本地目录）对思源账号登录态的强制要求：删除 `kernel/model/sync.go` 的 `syncAdmission()` 中 `Conf.GetUser() == nil` 拦截（官方云同步仍由 `IsSubscriber()` 拦截）、调整 `kernel/model/asset_download.go` 的按需下载权限校验只对官方云要求登录，并移除 `kernel/api/sync.go` 移动端前后台切换自动同步的登录判断。
 - `android/debug.p12`：自签的 debug 证书（alias `androiddebugkey`，store/key 密码都是 `android`），仅用于给 **release** 变体 APK 签名。
 
 作用范围是客户端本地校验：第三方对象存储同步（S3/WebDAV/本地目录）、局域网同步、按需下载、第三方 Provider 的云快照管理。官方云端同步、图床、收集箱、云端提醒等仍由思源服务端校验会员身份，补丁不会绕过服务端。
@@ -69,7 +70,9 @@ git clone --depth 1 --branch dev https://github.com/siyuan-note/siyuan.git src
 cd src
 git apply --verbose ../patches/0001-unlock-paid-features-kernel.patch
 git apply --verbose ../patches/0002-unlock-paid-features-frontend.patch
-# 如冲突则手动修改 kernel/model/conf.go 与 app/src/util/needSubscribe.ts
+git apply --verbose ../patches/0003-unlock-third-party-sync-without-login.patch
+# 如冲突则手动修改 kernel/model/conf.go、app/src/util/needSubscribe.ts 等
 git diff -- kernel/model/conf.go > ../patches/0001-unlock-paid-features-kernel.patch
 git diff -- app/src/util/needSubscribe.ts > ../patches/0002-unlock-paid-features-frontend.patch
+git diff -- kernel/model/sync.go kernel/model/asset_download.go kernel/api/sync.go > ../patches/0003-unlock-third-party-sync-without-login.patch
 ```

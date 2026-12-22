@@ -51,7 +51,8 @@ runs:
         git -C src log -1 --format='Upstream commit: %H %s'
         git -C src apply --verbose \
           "$GITHUB_WORKSPACE/patches/0001-unlock-paid-features-kernel.patch" \
-          "$GITHUB_WORKSPACE/patches/0002-unlock-paid-features-frontend.patch"
+          "$GITHUB_WORKSPACE/patches/0002-unlock-paid-features-frontend.patch" \
+          "$GITHUB_WORKSPACE/patches/0003-unlock-third-party-sync-without-login.patch"
 
     - name: Set up Go
       uses: actions/setup-go@v7

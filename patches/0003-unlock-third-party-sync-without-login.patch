@@ -1,0 +1,49 @@
+diff --git a/kernel/api/sync.go b/kernel/api/sync.go
+index 0bc8f8d04..ea218b21e 100644
+--- a/kernel/api/sync.go
++++ b/kernel/api/sync.go
+@@ -269,10 +269,7 @@ func performSyncContract(c *gin.Context, request apicontract.PerformSyncRequest)
+ 	// Android 端前后台切换时自动触发同步 https://github.com/siyuan-note/siyuan/issues/7122
+ 	mobileSwitch := request.MobileSwitch
+ 	if mobileSwitch {
+-		if !util.IsBooted() {
+-			return
+-		}
+-		if nil == model.Conf.GetUser() || !confSyncSnapshot.Enabled {
++		if !util.IsBooted() || !confSyncSnapshot.Enabled {
+ 			return
+ 		}
+ 	}
+diff --git a/kernel/model/asset_download.go b/kernel/model/asset_download.go
+index 0f7fb00ab..0b2407d4d 100644
+--- a/kernel/model/asset_download.go
++++ b/kernel/model/asset_download.go
+@@ -99,12 +99,12 @@ func validateAssetDownloadSourceScope(scope string) error {
+ func checkAssetDownloadAccess() error {
+ 	confSyncSnapshot := Conf.LoadSync()
+ 
+-	if confSyncSnapshot == nil || !confSyncSnapshot.Enabled || Conf.GetUser() == nil {
++	if confSyncSnapshot == nil || !confSyncSnapshot.Enabled {
+ 		return errors.New(Conf.Language(376))
+ 	}
+ 	switch confSyncSnapshot.Provider {
+ 	case conf.ProviderSiYuan:
+-		if !IsSubscriber() {
++		if Conf.GetUser() == nil || !IsSubscriber() {
+ 			return errors.New(Conf.Language(376))
+ 		}
+ 	case conf.ProviderS3, conf.ProviderWebDAV, conf.ProviderLocal:
+diff --git a/kernel/model/sync.go b/kernel/model/sync.go
+index cbb7b07b7..cab628676 100644
+--- a/kernel/model/sync.go
++++ b/kernel/model/sync.go
+@@ -515,9 +515,6 @@ func syncAdmission(boot, exit, byHand bool) (bool, string) {
+ 		}
+ 		return false, ""
+ 	}
+-	if nil == Conf.GetUser() {
+-		return false, ""
+-	}
+ 
+ 	switch confSyncReadSnapshot.Provider {
+ 	case conf.ProviderSiYuan:
