@@ -14,7 +14,8 @@ on:
       - ".github/workflows/build-android.yml"
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 concurrency:
   group: patched-siyuan-android
@@ -41,6 +42,15 @@ jobs:
     steps:
       - name: Checkout patch repository
         uses: actions/checkout@v7
+
+      - name: Delete old workflow runs
+        uses: Mattraks/delete-workflow-runs@main
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          delete_workflow_pattern: "build-android.yml"
+          retain_days: 3
+          keep_minimum_runs: 3
 
       - name: Prepare upstream source
         id: prep
@@ -196,14 +206,31 @@ jobs:
           sha256sum siyuan-*-official-release.apk > SHA256SUMS-android.txt
           cat SHA256SUMS-android.txt
 
-      - name: Upload Android release APK
-        uses: actions/upload-artifact@v7
-        with:
-          name: siyuan-android-${{ steps.prep.outputs.version }}
-          path: |
-            siyuan-android/app/build/outputs/apk/official/release/siyuan-*-official-release.apk
-            siyuan-android/app/build/outputs/apk/official/release/SHA256SUMS-android.txt
-          if-no-files-found: error
+      - name: Publish Android APK to rolling release
+        # Actions Artifacts 下载时会被再打一层 zip，直接挂到 Release，下载下来就是 APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: siyuan-android/app/build/outputs/apk/official/release
+        run: |
+          TAG="android-latest"
+          TITLE="SiYuan Android (patched, latest dev)"
+          NOTES="Rolling latest patched SiYuan dev build for Android.
+
+          - Version: \`${{ steps.prep.outputs.version }}\`
+          - Upstream commit: \`${{ steps.prep.outputs.upstream_commit }}\`
+
+          Assets are updated on every successful build; earlier builds are removed."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r asset; do
+              [ -n "$asset" ] && gh release delete-asset "$TAG" "$asset" --yes
+            done
+          else
+            gh release create "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease
+          fi
+          gh release upload "$TAG" siyuan-*-official-release.apk SHA256SUMS-android.txt --clobber
+          echo "Direct download: https://github.com/$GH_REPO/releases/download/$TAG/$(basename siyuan-*-official-release.apk)"
 
       - name: Save Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true'
@@ -232,7 +259,8 @@ jobs:
             echo ""
             echo "- Upstream commit: \`${{ steps.prep.outputs.upstream_commit }}\`"
             echo "- Version: \`${{ steps.prep.outputs.version }}\`"
-            echo "- Artifact: \`siyuan-android-${{ steps.prep.outputs.version }}\`"
+            echo "- Release: \`android-latest\` (asset is the APK itself, no zip wrapper)"
+            echo "- Download: https://github.com/${{ github.repository }}/releases/download/android-latest/\`siyuan-${{ steps.prep.outputs.version }}-official-release.apk\`"
             echo ""
             echo '```text'
             cat siyuan-android/app/build/outputs/apk/official/release/SHA256SUMS-android.txt

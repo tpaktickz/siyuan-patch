@@ -31,10 +31,15 @@
 - Windows：界面构建（含 Electron 二进制安装）与 Windows 内核编译并行
 - Android：`gomobile` 编译 `kernel.aar`（含 gomobile 安装/初始化）与前端构建、OCR 准备、`app.zip` 打包并行
 
-构建完成后在对应工作流运行页面的 Artifacts 下载：
+构建完成后直接发布到滚动更新的 GitHub Release，下载下来的就是原始的 exe / apk，不会被再套一层 zip（Actions Artifacts 下载时总会压缩成 zip，因此不再使用 Artifacts）：
 
-- `siyuan-windows-<version>`：`siyuan-<version>-win.exe` 及校验和
-- `siyuan-android-<version>`：`siyuan-<version>-official-release.apk` 及校验和
+- Windows：Release `windows-latest`，资产为 `siyuan-<version>-win.exe` 及 `SHA256SUMS-windows.txt`
+  - 固定入口：<https://github.com/tpaktickz/siyuan-patch/releases/tag/windows-latest>
+- Android：Release `android-latest`，资产为 `siyuan-<version>-official-release.apk` 及 `SHA256SUMS-android.txt`
+  - 固定入口：<https://github.com/tpaktickz/siyuan-patch/releases/tag/android-latest>
+- 每次成功构建会替换对应 Release 里的旧资产，只保留最新一份；如果只更新了其中一个平台，另一个平台的 Release 不受影响。
+
+两个工作流开头都会清理自己的历史运行记录（`Mattraks/delete-workflow-runs`）：保留最近 3 天且至少保留最近 3 次运行，更早的会自动删除（对应旧运行的 Artifacts 也会一并清除）。
 
 ### 构建缓存
 
