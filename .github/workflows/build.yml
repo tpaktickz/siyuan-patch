@@ -17,12 +17,17 @@ permissions:
 
 concurrency:
   group: patched-siyuan-build
-  cancel-in-progress: false
+  # 新的 push 会取消尚未完成的旧 push 构建；定时和手动触发只排队不取消
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   UPSTREAM_REPO: https://github.com/siyuan-note/siyuan.git
   UPSTREAM_REF: dev
   ANDROID_REPO: siyuan-note/siyuan-android
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   windows:
@@ -37,9 +42,10 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Clone siyuan-note/siyuan and apply patches
-        shell: bash
+        id: prepare
         run: |
           git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          echo "upstream_commit=$(git -C src rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
           git -C src log -1 --format='Upstream commit: %H %s'
           git -C src apply --verbose \
             ../patches/0001-unlock-paid-features-kernel.patch \
@@ -57,6 +63,19 @@ jobs:
           go-version-file: src/kernel/go.mod
           cache: false
 
+      - name: Prepare Go cache
+        id: go-cache
+        run: node src/scripts/go-cache.mjs
+
+      - name: Restore Go cache
+        id: restore-go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: ${{ steps.go-cache.outputs.key }}
+
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -64,7 +83,6 @@ jobs:
 
       - name: Read version and package manager
         id: meta
-        shell: bash
         run: |
           echo "version=$(node -p "require('./src/app/package.json').version")" >> "$GITHUB_OUTPUT"
           echo "package_manager=$(node -p "require('./src/app/package.json').packageManager")" >> "$GITHUB_OUTPUT"
@@ -76,6 +94,17 @@ jobs:
         working-directory: src/app
         run: pnpm install --no-frozen-lockfile
 
+      - name: Restore Electron caches
+        id: electron-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('src/app/pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
+
       - name: Install Electron binary
         working-directory: src/app
         run: node node_modules/electron/install.js
@@ -85,7 +114,6 @@ jobs:
         run: pnpm run build
 
       - name: Clean stale build outputs
-        shell: bash
         run: |
           rm -rf src/app/build
           rm -rf src/app/kernel*
@@ -96,9 +124,9 @@ jobs:
       - name: Generate Windows version resource
         working-directory: src/kernel
         run: |
-          $gopath = go env GOPATH
-          $exe = Join-Path $gopath "bin\goversioninfo.exe"
-          & $exe -platform-specific=true -icon="resource\icon.ico" -manifest="resource\goversioninfo.exe.manifest"
+          exe="$(go env GOPATH)/bin/goversioninfo"
+          [ -f "${exe}.exe" ] && exe="${exe}.exe"
+          "$exe" -platform-specific=true -icon="resource\icon.ico" -manifest="resource\goversioninfo.exe.manifest"
 
       - name: Build kernel
         working-directory: src/kernel
@@ -116,7 +144,6 @@ jobs:
         run: pnpm run dist
 
       - name: Write checksum
-        shell: bash
         run: |
           cd src/app/build
           sha256sum siyuan-*-win.exe > SHA256SUMS-windows.txt
@@ -131,6 +158,40 @@ jobs:
             src/app/build/SHA256SUMS-windows.txt
           if-no-files-found: error
 
+      - name: Save Go cache
+        if: steps.restore-go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: ${{ steps.go-cache.outputs.key }}
+
+      - name: Save Electron caches
+        if: steps.electron-cache.outputs.cache-hit != 'true' && steps.electron-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ steps.electron-cache.outputs.cache-primary-key }}
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Windows build"
+            echo ""
+            echo "- Upstream commit: \`${{ steps.prepare.outputs.upstream_commit }}\`"
+            echo "- Version: \`${{ steps.meta.outputs.version }}\`"
+            echo "- Artifact: \`siyuan-windows-${{ steps.meta.outputs.version }}\`"
+            echo ""
+            echo '```text'
+            cat src/app/build/SHA256SUMS-windows.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   android:
     name: Android release build (debug-signed, patched)
     runs-on: ubuntu-24.04
@@ -143,12 +204,32 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Clone siyuan-note/siyuan and apply patches
+        id: prepare
         run: |
           git -c core.autocrlf=false clone --depth 1 --branch "$UPSTREAM_REF" "$UPSTREAM_REPO" src
+          echo "upstream_commit=$(git -C src rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
           git -C src log -1 --format='Upstream commit: %H %s'
           git -C src apply --verbose \
             ../patches/0001-unlock-paid-features-kernel.patch \
             ../patches/0002-unlock-paid-features-frontend.patch
+
+      - name: Checkout siyuan-android
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.ANDROID_REPO }}
+          ref: main
+          path: siyuan-android
+
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('siyuan-android/gradle/wrapper/gradle-wrapper.properties', 'siyuan-android/build.gradle', 'siyuan-android/app/build.gradle', 'siyuan-android/settings.gradle') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -156,10 +237,29 @@ jobs:
           go-version-file: src/kernel/go.mod
           cache: false
 
+      - name: Prepare Go cache
+        id: go-cache
+        run: node src/scripts/go-cache.mjs
+
+      - name: Restore Go cache
+        id: restore-go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: ${{ steps.go-cache.outputs.key }}
+
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 24
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
 
       - name: Read version and package manager
         id: meta
@@ -177,12 +277,6 @@ jobs:
       - name: Build UI
         working-directory: src/app
         run: pnpm run build
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
 
       - name: Set up Android NDK
         # 优先使用 runner 已装的 NDK，缺少时再安装与上游 cd.yml 相同的 NDK r28b（带重试）
@@ -230,20 +324,10 @@ jobs:
           JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
         run: gomobile bind -tags "fts5 sqlcipher" -ldflags "-s -w" -v -o kernel.aar -target android/arm64 -androidapi 26 ./mobile/
 
-      - name: Checkout siyuan-android
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ env.ANDROID_REPO }}
-          ref: main
-          path: siyuan-android
-
-      - name: Patch siyuan-android repositories
-        working-directory: siyuan-android
-        run: sed -i '/maven.aliyun.com/d' build.gradle
-
-      - name: Align Android versionName with SiYuan version
+      - name: Patch siyuan-android sources
         working-directory: siyuan-android
         run: |
+          sed -i '/maven.aliyun.com/d' build.gradle
           VERSION="${{ steps.meta.outputs.version }}"
           sed -i -E 's/(siyuanVersionName[[:space:]]*=[[:space:]]*)"[^"]*"/\1"'"$VERSION"'"/' build.gradle
           grep -n "siyuanVersionName" build.gradle
@@ -286,9 +370,9 @@ jobs:
           chmod +x ./gradlew
           RETRY="$GITHUB_WORKSPACE/src/scripts/cd-retry.py"
           if [ -f scripts/verify-build.gradle ]; then
-            python3 "$RETRY" android ./gradlew --init-script scripts/verify-build.gradle :app:verifyBuildConfiguration
+            python3 "$RETRY" android ./gradlew --build-cache --init-script scripts/verify-build.gradle :app:verifyBuildConfiguration
           fi
-          python3 "$RETRY" android ./gradlew assembleOfficialRelease
+          python3 "$RETRY" android ./gradlew --build-cache assembleOfficialRelease
           APK_DIR="$GITHUB_WORKSPACE/siyuan-android/app/build/outputs/apk/official/release"
           ls -la "$APK_DIR"
           cd "$APK_DIR"
@@ -303,3 +387,37 @@ jobs:
             siyuan-android/app/build/outputs/apk/official/release/siyuan-*-official-release.apk
             siyuan-android/app/build/outputs/apk/official/release/SHA256SUMS-android.txt
           if-no-files-found: error
+
+      - name: Save Gradle cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
+      - name: Save Go cache
+        if: steps.restore-go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.modules }}
+            ${{ steps.go-cache.outputs.build }}
+          key: ${{ steps.go-cache.outputs.key }}
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Android release build"
+            echo ""
+            echo "- Upstream commit: \`${{ steps.prepare.outputs.upstream_commit }}\`"
+            echo "- Version: \`${{ steps.meta.outputs.version }}\`"
+            echo "- Artifact: \`siyuan-android-${{ steps.meta.outputs.version }}\`"
+            echo ""
+            echo '```text'
+            cat siyuan-android/app/build/outputs/apk/official/release/SHA256SUMS-android.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

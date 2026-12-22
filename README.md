@@ -23,6 +23,16 @@
 - `siyuan-windows-<version>`：`siyuan-<version>-win.exe` 及校验和
 - `siyuan-android-<version>`：`siyuan-<version>-official-release.apk` 及校验和
 
+### 构建缓存
+
+为缩短每次编译的时间，工作流复用上游 `scripts/go-cache.mjs` 生成缓存键，恢复并保存以下缓存（缓存保存失败不会影响构建结果）：
+
+- **Go 模块与编译缓存**（`GOMODCACHE`、`GOCACHE`）：键随 `kernel/go.sum` 变化，Windows、Linux 各自一份；Android 的 `gomobile` 编译也能复用。
+- **Gradle 缓存**（`~/.gradle/caches`、`~/.gradle/wrapper`）：随 `siyuan-android` 的 Gradle 包装器与构建脚本变化，Android 编译时开启 `--build-cache`。
+- **Electron 下载与打包缓存**（`%LOCALAPPDATA%\electron\Cache`、`%LOCALAPPDATA%\electron-builder\Cache`）：随 `app/pnpm-lock.yaml` 变化。
+
+首次运行缓存为空，会完整构建并保存缓存；之后运行直接命中。每次运行的摘要（上游 commit、版本号、SHA256）会写在 Actions 运行页面的 Summary 中。
+
 ## Android 签名说明
 
 APK 由 `assembleOfficialRelease` 构建，是 **release 构建类型**：
