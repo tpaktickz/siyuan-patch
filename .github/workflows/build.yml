@@ -1,5 +1,7 @@
 name: Build patched SiYuan (Windows + Android)
 
+# 构建缓存：Go（复用上游 scripts/go-cache.mjs）、Gradle、Electron；缓存保存失败不阻塞构建。
+
 on:
   workflow_dispatch:
   schedule:
